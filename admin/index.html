@@ -88,21 +88,23 @@
                 );
             }
 
-            /* 跨域脚本（unpkg）抛错时，若无 crossorigin 属性，event.message 只会是
-               笼统的 \"Script error.\"；加上 crossorigin 后可拿到真实消息与出错行列。 */
-            function formatError(event) {
+            /* 错误详情提取：同时兼容 ErrorEvent 与原生 Error 对象。
+               eval 执行的代码被视为同源，错误可携带完整消息与堆栈，
+               避免跨域脚本被浏览器屏蔽成笼统的 "Script error."。 */
+            function formatError(err) {
                 var parts = [];
-                if (event.message) {
-                    parts.push("错误信息：" + event.message);
+                if (err.message) {
+                    parts.push("错误信息：" + err.message);
                 }
-                if (event.filename) {
-                    parts.push("出错文件：" + event.filename);
+                if (err.filename) {
+                    parts.push("出错文件：" + err.filename);
                 }
-                if (typeof event.lineno === "number" && typeof event.colno === "number") {
-                    parts.push("位置：第 " + event.lineno + " 行 第 " + event.colno + " 列");
+                if (typeof err.lineno === "number" && typeof err.colno === "number") {
+                    parts.push("位置：第 " + err.lineno + " 行 第 " + err.colno + " 列");
                 }
-                if (event.error && event.error.stack) {
-                    parts.push("堆栈：" + String(event.error.stack).slice(0, 500));
+                var stack = err.stack || (err.error && err.error.stack);
+                if (stack) {
+                    parts.push("堆栈：" + String(stack).slice(0, 500));
                 }
                 return parts.length > 0 ? parts.join("<br>") : "未知错误";
             }
@@ -125,6 +127,10 @@
                     if (event.target && event.target.tagName) {
                         return;
                     }
+                    /* 被屏蔽的跨域错误（无文件名、位置 0:0，常见于浏览器注入脚本）无法定位，忽略。 */
+                    if (event.message === "Script error." && !event.filename) {
+                        return;
+                    }
                     if (event.message) {
                         showCrashNotice(formatError(event));
                     }
@@ -134,13 +140,38 @@
                     var text = reason && reason.message ? reason.message : String(reason || "未知原因");
                     showCrashNotice("异步错误：" + text);
                 });
-                var script = document.createElement("script");
-                script.src = CMS_SCRIPT_URL;
-                /* unpkg 返回 Access-Control-Allow-Origin: *，跨域脚本声明 crossorigin 后，
-                   运行时报错才能携带真实消息而非笼统的 "Script error."。 */
-                script.crossOrigin = "anonymous";
-                script.onerror = showLoadFailNotice;
-                document.body.appendChild(script);
+                function injectScriptTag() {
+                    var script = document.createElement("script");
+                    script.src = CMS_SCRIPT_URL;
+                    /* crossorigin 对部分定制浏览器（如 MiuiBrowser）可能被忽略，
+                       仅作兑底；主路径走 fetch + eval，错误信息更完整。 */
+                    script.crossOrigin = "anonymous";
+                    script.onerror = showLoadFailNotice;
+                    document.body.appendChild(script);
+                }
+
+                /* 主路径：XHR 取回脚本源码后 eval 执行。eval 代码被视为同源，
+                   初始化阶段的同步报错可直接 try/catch 捕获并展示完整堆栈；
+                   后续异步报错经 window.onerror 上报时也不再被屏蔽为 "Script error."。 */
+                var xhr = new XMLHttpRequest();
+                xhr.open("GET", CMS_SCRIPT_URL, true);
+                xhr.onload = function () {
+                    if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
+                        try {
+                            (0, eval)(xhr.responseText);
+                        } catch (e) {
+                            showCrashNotice(formatError(e));
+                        }
+                    } else {
+                        injectScriptTag();
+                    }
+                };
+                /* fetch/XHR 失败（网络或拦截）时回退到 script 标签注入，
+                   由其 onerror 给出加载失败提示。 */
+                xhr.onerror = function () {
+                    injectScriptTag();
+                };
+                xhr.send();
             }
 
             function showNotice(extra) {
