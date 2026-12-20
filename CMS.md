@@ -17,6 +17,8 @@
 4. 访问 `http://localhost:8000/admin/` 打开 CMS
 
 ## CMS 配置
+- `admin/index.html` 中的 Sveltia CMS 脚本已固定版本（当前为 `@sveltia/cms@5.13.0`），升级时显式修改版本号，避免 unpkg 跟随最新版漂移
+- Sveltia CMS 5.x 要求 iOS 15.4+ / Chrome 98+ 及以上的浏览器，老设备打开后台可能白屏
 - 本地开发使用 `local_backend: true`
 - `admin/config.yml` 中的 `backend.repo` 会被前端用作 GitHub API 回退读取目录的仓库信息，因此线上仓库应保持公开可读
 - CMS 真正写回本地文件依赖 `decap-server` 代理
