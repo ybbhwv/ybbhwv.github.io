@@ -88,6 +88,25 @@
                 );
             }
 
+            /* 跨域脚本（unpkg）抛错时，若无 crossorigin 属性，event.message 只会是
+               笼统的 \"Script error.\"；加上 crossorigin 后可拿到真实消息与出错行列。 */
+            function formatError(event) {
+                var parts = [];
+                if (event.message) {
+                    parts.push("错误信息：" + event.message);
+                }
+                if (event.filename) {
+                    parts.push("出错文件：" + event.filename);
+                }
+                if (typeof event.lineno === "number" && typeof event.colno === "number") {
+                    parts.push("位置：第 " + event.lineno + " 行 第 " + event.colno + " 列");
+                }
+                if (event.error && event.error.stack) {
+                    parts.push("堆栈：" + String(event.error.stack).slice(0, 500));
+                }
+                return parts.length > 0 ? parts.join("<br>") : "未知错误";
+            }
+
             function loadCms() {
                 /* 先显示加载状态：若用户看到此提示后仍闪退，说明崩溃发生在主脚本加载/运行阶段。 */
                 renderNotice(
@@ -99,8 +118,15 @@
                 /* 捕获 CMS 初始化阶段的未捕获异常与未处理的 Promise 拒绝，
                    避免 Via 等无控制台环境下静默闪退。 */
                 window.addEventListener("error", function (event) {
-                    if (event && event.message) {
-                        showCrashNotice("错误信息：" + event.message);
+                    if (!event) {
+                        return;
+                    }
+                    /* 资源加载失败（如某个 <img>/<link>）也会触发本事件，event.target 为元素，跳过。 */
+                    if (event.target && event.target.tagName) {
+                        return;
+                    }
+                    if (event.message) {
+                        showCrashNotice(formatError(event));
                     }
                 });
                 window.addEventListener("unhandledrejection", function (event) {
@@ -110,6 +136,9 @@
                 });
                 var script = document.createElement("script");
                 script.src = CMS_SCRIPT_URL;
+                /* unpkg 返回 Access-Control-Allow-Origin: *，跨域脚本声明 crossorigin 后，
+                   运行时报错才能携带真实消息而非笼统的 "Script error."。 */
+                script.crossOrigin = "anonymous";
                 script.onerror = showLoadFailNotice;
                 document.body.appendChild(script);
             }
