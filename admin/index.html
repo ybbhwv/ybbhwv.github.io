@@ -150,11 +150,11 @@
                 return;
             }
 
-            /* UA 内核版本硬门槛：覆盖语法探测无法识别的定制内核（X5、厂商 WebView 等）。 */
+            /* UA 内核版本仅作参考：Via 等浏览器常自定义 UA（如伪装成 Chrome 90），
+               此时 UA 版本号不可信，以语法/运行时特性检测结果为准。 */
             var chromeMajor = getChromeMajor();
-            if (chromeMajor > 0 && chromeMajor < MIN_CHROME_MAJOR) {
-                showNotice("UA 显示内核为 Chrome " + chromeMajor + "，低于 Sveltia CMS 5.x 要求的 " + MIN_CHROME_MAJOR + "+");
-                return;
+            if (chromeMajor > 0 && chromeMajor < MIN_CHROME_MAJOR && window.console && console.warn) {
+                console.warn("[Sveltia CMS] UA 显示内核为 Chrome " + chromeMajor + "，但特性检测全部通过（UA 可能被自定义），继续加载。");
             }
 
             loadCms();
