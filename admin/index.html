@@ -4,9 +4,99 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sveltia CMS</title>
+    <style>
+        body { margin: 0; background: #f6f7f9; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+        .cms-notice { box-sizing: border-box; max-width: 600px; margin: 10vh auto 0; padding: 28px 24px; background: #ffffff; border-radius: 12px; box-shadow: 0 2px 16px rgba(0, 0, 0, 0.08); color: #333333; line-height: 1.8; }
+        .cms-notice h1 { margin: 0 0 12px; font-size: 18px; }
+        .cms-notice p { margin: 10px 0; font-size: 14px; }
+        .cms-notice ul { margin: 10px 0; padding-left: 20px; font-size: 13px; color: #555555; }
+        .cms-notice a { color: #3b6cf6; text-decoration: none; }
+        .cms-notice .cms-notice-ua { margin-top: 16px; padding: 10px 12px; background: #f2f3f5; border-radius: 8px; font-size: 12px; color: #8a8f98; word-break: break-all; }
+    </style>
 </head>
 <body>
-    <!-- 版本固定，避免 unpkg 跟随最新版漂移；升级时显式修改版本号 -->
-    <script src="https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js"></script>
+    <noscript>
+        <div class="cms-notice">
+            <h1>需要启用 JavaScript</h1>
+            <p>Sveltia CMS 是纯前端应用，请在浏览器设置中启用 JavaScript 后重新打开本页面。</p>
+        </div>
+    </noscript>
+    <script>
+        /* 浏览器兼容性门槛：Sveltia CMS 5.x 需要较新的浏览器内核。
+           语法能力不足时直接显示提示页，不再加载约 2.8MB 的主脚本，避免白屏或闪退。
+           本段脚本自身仅使用 ES5 语法，确保在老内核上也能执行。 */
+        (function () {
+            var CMS_SCRIPT_URL = "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js";
+            var syntaxMissing = [];
+            var runtimeMissing = [];
+
+            function checkSyntax(name, code) {
+                try {
+                    new Function(code);
+                } catch (e) {
+                    syntaxMissing.push(name);
+                }
+            }
+
+            function checkRuntime(name, supported) {
+                if (!supported) {
+                    runtimeMissing.push(name);
+                }
+            }
+
+            checkSyntax("class 私有字段与方法（Chrome 84+）", "class A { #x = 1; #m() { return this.#x; } }");
+            checkSyntax("逻辑赋值运算符 ??=（Chrome 85+）", "var a; a ??= 1;");
+            checkSyntax("可选链 ?.（Chrome 80+）", "var a = null; a?.b;");
+            checkSyntax("BigInt 字面量（Chrome 67+）", "1n;");
+            checkRuntime("globalThis（Chrome 71+）", typeof globalThis !== "undefined");
+            checkRuntime("structuredClone（Chrome 98+）", typeof structuredClone === "function");
+            checkRuntime("Array.prototype.at（Chrome 92+）", typeof [].at === "function");
+            checkRuntime("Array.prototype.findLast（Chrome 97+）", typeof [].findLast === "function");
+            checkRuntime("Object.hasOwn（Chrome 93+）", typeof Object.hasOwn === "function");
+            checkRuntime("String.prototype.replaceAll（Chrome 85+）", typeof "".replaceAll === "function");
+
+            function loadCms() {
+                var script = document.createElement("script");
+                script.src = CMS_SCRIPT_URL;
+                document.body.appendChild(script);
+            }
+
+            function showNotice() {
+                var items = "";
+                var i;
+                for (i = 0; i < syntaxMissing.length; i++) {
+                    items += "<li>" + syntaxMissing[i] + "</li>";
+                }
+                for (i = 0; i < runtimeMissing.length; i++) {
+                    items += "<li>" + runtimeMissing[i] + "</li>";
+                }
+                document.body.innerHTML =
+                    "<div class=\"cms-notice\">" +
+                    "<h1>当前浏览器版本过低</h1>" +
+                    "<p>Sveltia CMS 5.x 需要 Chrome / Android WebView 98+ 或 iOS 15.4+ 的浏览器内核。当前环境缺少：</p>" +
+                    "<ul>" + items + "</ul>" +
+                    "<p>可以尝试：</p>" +
+                    "<ul>" +
+                    "<li>Android：在应用商店更新「Android System WebView」，或改用 Chrome、Edge 等浏览器打开；</li>" +
+                    "<li>iOS：将系统升级到 iOS 15.4 或以上后用 Safari 打开；</li>" +
+                    "<li>或在电脑浏览器中管理内容，功能完全一致。</li>" +
+                    "</ul>" +
+                    "<p><a href=\"../\">返回网站主页</a></p>" +
+                    "<div class=\"cms-notice-ua\">设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
+                    "</div>";
+            }
+
+            if (syntaxMissing.length > 0) {
+                showNotice();
+                return;
+            }
+
+            if (runtimeMissing.length > 0 && window.console && console.info) {
+                console.info("[Sveltia CMS] 部分运行时 API 缺失，仍尝试加载 CMS：" + runtimeMissing.join("、"));
+            }
+
+            loadCms();
+        })();
+    </script>
 </body>
 </html>

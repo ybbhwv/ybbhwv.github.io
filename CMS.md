@@ -12,17 +12,14 @@
 
 ## 本地预览
 1. 在仓库根目录运行 `python -m http.server 8000`
-2. 另开一个终端运行 `npx decap-server`
-3. 访问 `http://localhost:8000/` 查看页面
-4. 访问 `http://localhost:8000/admin/` 打开 CMS
+2. 访问 `http://localhost:8000/` 查看页面
+3. 访问 `http://localhost:8000/admin/` 打开 CMS（本地后台与线上一致，直连 GitHub 后端，登录需经 Cloudflare Worker，需要联网）
 
 ## CMS 配置
 - `admin/index.html` 中的 Sveltia CMS 脚本已固定版本（当前为 `@sveltia/cms@5.13.0`），升级时显式修改版本号，避免 unpkg 跟随最新版漂移
-- Sveltia CMS 5.x 要求 iOS 15.4+ / Chrome 98+ 及以上的浏览器，老设备打开后台可能白屏
-- 本地开发使用 `local_backend: true`
+- Sveltia CMS 5.x 要求 iOS 15.4+ / Chrome 98+ 及以上的浏览器内核；`admin/index.html` 内置 ES5 兼容性检测：内核过旧时显示提示页（附 User-Agent 便于排查）且不再加载主脚本；仅部分运行时 API 缺失时仍尝试加载
+- 早期文档中的 `local_backend: true` 与 `npx decap-server` 是 Decap CMS 时代的用法：Sveltia 5.x 会忽略 `local_backend`（仅在控制台告警），当前 `config.yml` 未设置该选项，本地与线上均直连 GitHub 后端，保存即提交到 `main` 分支
 - `admin/config.yml` 中的 `backend.repo` 会被前端用作 GitHub API 回退读取目录的仓库信息，因此线上仓库应保持公开可读
-- CMS 真正写回本地文件依赖 `decap-server` 代理
-- 如果没有启动 `npx decap-server`，后台里看起来可以编辑，但内容不会写入本地仓库
 
 ## 内容编辑规则
 - 所有日期统一保存为 `YYYY-MM-DD`
