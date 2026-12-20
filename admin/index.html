@@ -12,6 +12,7 @@
         .cms-notice ul { margin: 10px 0; padding-left: 20px; font-size: 13px; color: #555555; }
         .cms-notice a { color: #3b6cf6; text-decoration: none; }
         .cms-notice .cms-notice-ua { margin-top: 16px; padding: 10px 12px; background: #f2f3f5; border-radius: 8px; font-size: 12px; color: #8a8f98; word-break: break-all; }
+        .cms-notice button { margin-right: 12px; padding: 7px 20px; border: none; border-radius: 6px; background: #3b6cf6; color: #ffffff; font-size: 14px; cursor: pointer; }
     </style>
 </head>
 <body>
@@ -26,7 +27,17 @@
            语法能力不足时直接显示提示页，不再加载约 2.8MB 的主脚本，避免白屏或闪退。
            本段脚本自身仅使用 ES5 语法，确保在老内核上也能执行。 */
         (function () {
-            var CMS_SCRIPT_URL = "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js?v=5.13.0";
+            /* 多 CDN 候选（三源产物字节一致，已用 md5 验证）：jsDelivr 与主站同源、
+               连通性最好，排第一；unpkg 为原始源；jsdmirror 为国内 jsDelivr 镜像。
+               升级 Sveltia 版本时三个 URL 需同步修改。 */
+            var CMS_SCRIPT_URLS = [
+                "https://cdn.jsdelivr.net/npm/@sveltia/cms@5.13.0/dist/sveltia-cms.js",
+                "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js?v=5.13.0",
+                "https://cdn.jsdmirror.com/npm/@sveltia/cms@5.13.0/dist/sveltia-cms.js"
+            ];
+            /* 单个 CDN 持续这么久无任何下载进度即视为停滞，切换下一源，
+               避免页面永远停留在「正在加载 CMS…」。 */
+            var IDLE_TIMEOUT = 20000;
             var MIN_CHROME_MAJOR = 98;
             var syntaxMissing = [];
             var runtimeMissing = [];
@@ -70,9 +81,10 @@
                 renderNotice(
                     "<div class=\"cms-notice\">" +
                     "<h1>CMS 脚本加载失败</h1>" +
-                    "<p>无法从 unpkg.com 下载 Sveltia CMS 主脚本，可能是网络或浏览器拦截（Via 的省流/广告拦截模式也可能拦截）。" +
-                    "可以尝试：关闭 Via 的广告拦截后重试，或改用 Chrome、Edge、Safari 打开。</p>" +
-                    "<p><a href=\"../\">返回网站主页</a></p>" +
+                    "<p>已依次尝试从 cdn.jsdelivr.net、unpkg.com、cdn.jsdmirror.com 下载 Sveltia CMS 主脚本，均未成功。" +
+                    "可能是网络或浏览器拦截（Via 的省流/广告拦截模式也可能拦截）。" +
+                    "可以尝试：切换网络（如移动数据与 Wi-Fi 互换）、关闭 Via 的广告拦截后重试，或改用 Chrome、Edge、Safari 打开。</p>" +
+                    "<p><button type=\"button\" onclick=\"location.reload()\">重试</button><a href=\"../\">返回网站主页</a></p>" +
                     "<div class=\"cms-notice-ua\">设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
                     "</div>"
                 );
@@ -648,13 +660,6 @@
             }
 
             function loadCms() {
-                /* 先显示加载状态：若用户看到此提示后仍闪退，说明崩溃发生在主脚本加载/运行阶段。 */
-                renderNotice(
-                    "<div class=\"cms-notice\">" +
-                    "<h1>正在加载 CMS…</h1>" +
-                    "<p>主脚本约 2.8MB，加载需要几秒。若长时间停留在此页或随后闪退，请截图反馈。</p>" +
-                    "</div>"
-                );
                 /* 捕获 CMS 初始化阶段的未捕获异常与未处理的 Promise 拒绝，
                    避免 Via 等无控制台环境下静默闪退。 */
                 window.addEventListener("error", function (event) {
@@ -678,39 +683,144 @@
                     var text = reason && reason.message ? reason.message : String(reason || "未知原因");
                     showCrashNotice("异步错误：" + text);
                 });
+                /* ---- 多 CDN 加载状态 ----
+                   先显示加载状态：若用户看到此提示后仍闪退，说明崩溃发生在主脚本加载/运行阶段。
+                   单个源停滞（IDLE_TIMEOUT 内无任何进度）即切换下一源；
+                   全部失败后回退 script 标签注入，再失败给出带「重试」按钮的提示页。 */
+                var sourceIndex = 0;
+                var xhr = null;
+                var idleTimer = null;
+                var startTime = 0;
+                var lastRender = 0;
+                var attemptDone = false;
+
+                function sourceLabel(url) {
+                    return url.replace(/^https?:\/\//, "").split("/")[0];
+                }
+
+                function renderLoadingNotice(detailHtml) {
+                    renderNotice(
+                        "<div class=\"cms-notice\">" +
+                        "<h1>正在加载 CMS…</h1>" +
+                        "<p>主脚本约 2.8MB，加载需要几秒。</p>" +
+                        "<p>" + detailHtml + "</p>" +
+                        "<p>若长时间停留在此页或随后闪退，请截图反馈。</p>" +
+                        "</div>"
+                    );
+                }
+
+                function clearIdleTimer() {
+                    if (idleTimer) {
+                        clearTimeout(idleTimer);
+                        idleTimer = null;
+                    }
+                }
+
+                /* 空闲超时：每收到进度事件即重置；到期仍无进度说明当前源停滞。 */
+                function armIdleTimer() {
+                    clearIdleTimer();
+                    idleTimer = setTimeout(function () {
+                        if (xhr) {
+                            xhr.abort();
+                        }
+                    }, IDLE_TIMEOUT);
+                }
+
+                /* 进度展示（500ms 节流）：让用户确认下载在推进，而非只看到静态提示。 */
+                function refreshProgress() {
+                    var now = new Date().getTime();
+                    if (now - lastRender < 500) {
+                        return;
+                    }
+                    lastRender = now;
+                    var receivedKb = xhr && xhr.responseText ? Math.round(xhr.responseText.length / 1024) : 0;
+                    var secs = Math.round((now - startTime) / 1000);
+                    var pct = "";
+                    var total = xhr && xhr.getResponseHeader ? xhr.getResponseHeader("Content-Length") : null;
+                    if (total && receivedKb > 0) {
+                        pct = "，约 " + Math.min(100, Math.round((receivedKb * 1024) / Number(total) * 100)) + "%";
+                    }
+                    renderLoadingNotice(
+                        "正在从 " + sourceLabel(CMS_SCRIPT_URLS[sourceIndex]) +
+                        " 下载，已接收 " + receivedKb + " KB" + pct + "，用时 " + secs + " 秒。" +
+                        (sourceIndex + 1 < CMS_SCRIPT_URLS.length ? "若停滞将自动切换备用 CDN。" : "")
+                    );
+                }
+
                 function injectScriptTag() {
                     var script = document.createElement("script");
-                    script.src = CMS_SCRIPT_URL;
+                    script.src = CMS_SCRIPT_URLS[0];
                     /* crossorigin 对部分定制浏览器（如 MiuiBrowser）可能被忽略，
-                       仅作兑底；主路径走 fetch + eval，错误信息更完整。 */
+                       仅作兑底；主路径走 XHR + eval，错误信息更完整。 */
                     script.crossOrigin = "anonymous";
                     script.onerror = showLoadFailNotice;
                     document.body.appendChild(script);
                 }
 
+                function tryNextSource() {
+                    sourceIndex += 1;
+                    if (sourceIndex >= CMS_SCRIPT_URLS.length) {
+                        injectScriptTag();
+                        return;
+                    }
+                    startFetch();
+                }
+
                 /* 主路径：XHR 取回脚本源码后 eval 执行。eval 代码被视为同源，
                    初始化阶段的同步报错可直接 try/catch 捕获并展示完整堆栈；
                    后续异步报错经 window.onerror 上报时也不再被屏蔽为 "Script error."。 */
-                var xhr = new XMLHttpRequest();
-                xhr.open("GET", CMS_SCRIPT_URL, true);
-                xhr.onload = function () {
-                    if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
-                        try {
-                            polyfillBrowserApis();
-                            (0, eval)(patchCmsSource(xhr.responseText));
-                        } catch (e) {
-                            showCrashNotice(formatError(e));
-                        }
-                    } else {
-                        injectScriptTag();
+                function startFetch() {
+                    attemptDone = false;
+                    startTime = new Date().getTime();
+                    lastRender = 0;
+                    renderLoadingNotice("正在从 " + sourceLabel(CMS_SCRIPT_URLS[sourceIndex]) + " 下载…");
+                    xhr = new XMLHttpRequest();
+                    var myXhr = xhr;
+                    /* myXhr !== xhr 表示已切换到新一次尝试，旧请求的迟到事件应忽略。 */
+                    function isStale() {
+                        return myXhr !== xhr;
                     }
-                };
-                /* fetch/XHR 失败（网络或拦截）时回退到 script 标签注入，
-                   由其 onerror 给出加载失败提示。 */
-                xhr.onerror = function () {
-                    injectScriptTag();
-                };
-                xhr.send();
+                    xhr.open("GET", CMS_SCRIPT_URLS[sourceIndex], true);
+                    xhr.onprogress = function () {
+                        if (isStale()) {
+                            return;
+                        }
+                        armIdleTimer();
+                        refreshProgress();
+                    };
+                    xhr.onload = function () {
+                        if (attemptDone || isStale()) {
+                            return;
+                        }
+                        attemptDone = true;
+                        clearIdleTimer();
+                        if (myXhr.status >= 200 && myXhr.status < 300 && myXhr.responseText) {
+                            try {
+                                polyfillBrowserApis();
+                                (0, eval)(patchCmsSource(myXhr.responseText));
+                            } catch (e) {
+                                showCrashNotice(formatError(e));
+                            }
+                        } else {
+                            tryNextSource();
+                        }
+                    };
+                    /* 部分老内核对一次失败会同时触发 onerror 与 onabort，用 attemptDone 去重。 */
+                    function handleFailure() {
+                        if (attemptDone || isStale()) {
+                            return;
+                        }
+                        attemptDone = true;
+                        clearIdleTimer();
+                        tryNextSource();
+                    }
+                    xhr.onerror = handleFailure;
+                    xhr.onabort = handleFailure;
+                    armIdleTimer();
+                    xhr.send();
+                }
+
+                startFetch();
             }
 
             function showNotice(extra) {
