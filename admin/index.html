@@ -109,6 +109,420 @@
                 return parts.length > 0 ? parts.join("<br>") : "未知错误";
             }
 
+            /* Chrome 112 之前不支持正则 v 标志（unicodeSets），而 Sveltia CMS 打包产物中有三处
+               v 标志正则（slug 不安全字符、搜索重音、西里尔重音），老内核上会直接抛
+               "Invalid flags supplied to RegExp constructor 'v'"。eval 前对源码做等价的
+               u 标志改写（已逐字符验证语义一致）；若未来版本改动这些模式导致替换落空，
+               会在控制台告警并在页面上暴露真实错误。 */
+            function patchCmsSource(code) {
+                var patches = [
+                    /* 1) slug 不安全字符：嵌套类 + 集合减法 → 等价 alternatives */
+                    [
+                        "`[\\\\p{Z}[\\\\p{C}--[\\\\u200C\\\\u200D]]",
+                        "`(?:[\\\\p{Z}]|(?![\\\\u200C\\\\u200D])[\\\\p{C}]|["
+                    ],
+                    [
+                        "\\\\|\\\\}]`,`v`)",
+                        "\\\\|\\\\}])`,`u`)"
+                    ],
+                    /* 2) 搜索重音正则：模式本身 u 标志兼容，仅改 flag */
+                    [
+                        "Cyrillic})(\\\\p{M}+)`,`gv`)",
+                        "Cyrillic})(\\\\p{M}+)`,`gu`)"
+                    ],
+                    /* 3) 西里尔重音：集合减法 → 负向前查 */
+                    [
+                        "`[\\\\p{M}--[\\\\u0306]]`,`gv`)",
+                        "`(?![\\\\u0306])[\\\\p{M}]`,`gu`)"
+                    ]
+                ];
+                var i;
+                for (i = 0; i < patches.length; i++) {
+                    if (code.indexOf(patches[i][0]) === -1) {
+                        if (window.console && console.warn) {
+                            console.warn("[Sveltia CMS] 兼容性补丁未命中（版本可能已变更）：" + patches[i][0].slice(0, 40));
+                        }
+                    } else {
+                        code = code.replace(patches[i][0], patches[i][1]);
+                    }
+                }
+                return code;
+            }
+
+            /* Chrome 109～130 逐步引入、而 Sveltia CMS 5.x（Svelte 5）运行时会用到的 API。
+               缺失时 CMS 的特性检测会静默拒绝启动（仅 console.error，无控制台环境即白屏），
+               或在核心路径（保存条目、上传媒体、路径正则构造）直接抛 TypeError。
+               这里提供最小 polyfill；已原生支持的浏览器不受影响。 */
+            function polyfillBrowserApis() {
+                /* Array 复制修改方法（Chrome 110+） */
+                if (!Array.prototype.toSorted) {
+                    Array.prototype.toSorted = function (compareFn) {
+                        return this.slice().sort(compareFn);
+                    };
+                }
+                if (!Array.prototype.toSpliced) {
+                    Array.prototype.toSpliced = function (start, deleteCount) {
+                        var arr = this.slice();
+                        arr.splice.apply(arr, Array.prototype.slice.call(arguments));
+                        return arr;
+                    };
+                }
+                if (!Array.prototype.with) {
+                    Array.prototype.with = function (index, value) {
+                        var arr = this.slice();
+                        arr[index < 0 ? arr.length + index : index] = value;
+                        return arr;
+                    };
+                }
+                /* Promise.withResolvers（Chrome 119+，Svelte 5 过渡机制依赖） */
+                if (typeof Promise === "function" && !Promise.withResolvers) {
+                    Promise.withResolvers = function () {
+                        var res = {};
+                        res.promise = new Promise(function (resolve, reject) {
+                            res.resolve = resolve;
+                            res.reject = reject;
+                        });
+                        return res;
+                    };
+                }
+                /* RegExp.escape（Chrome 125+，集合路径正则构造依赖） */
+                if (!RegExp.escape) {
+                    RegExp.escape = function (str) {
+                        return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                    };
+                }
+                /* String.prototype.toWellFormed（Chrome 111+） */
+                if (!String.prototype.toWellFormed) {
+                    String.prototype.toWellFormed = function () {
+                        return String(this).replace(
+                            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g,
+                            "\uFFFD"
+                        );
+                    };
+                }
+                /* AbortSignal.any（Chrome 116+，带超时的 fetch 依赖） */
+                if (typeof AbortController === "function" && typeof AbortSignal !== "undefined" && !AbortSignal.any) {
+                    AbortSignal.any = function (signals) {
+                        var controller = new AbortController();
+                        var listeners = [];
+                        var detach = function () {
+                            for (var j = 0; j < listeners.length; j++) {
+                                listeners[j][0].removeEventListener("abort", listeners[j][1]);
+                            }
+                        };
+                        for (var i = 0; i < signals.length; i++) {
+                            (function (signal) {
+                                if (signal.aborted) {
+                                    controller.abort(signal.reason);
+                                    return;
+                                }
+                                var listener = function () {
+                                    controller.abort(signal.reason);
+                                };
+                                signal.addEventListener("abort", listener);
+                                listeners.push([signal, listener]);
+                            })(signals[i]);
+                        }
+                        controller.signal.addEventListener("abort", detach);
+                        return controller.signal;
+                    };
+                }
+                /* Uint8Array base64/hex 转换（Chrome 130+，媒体上传、条目 ID、git 哈希依赖） */
+                if (typeof Uint8Array !== "undefined") {
+                    var B64_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                    var B64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+                    function b64Alphabet(options) {
+                        var name = options && options.alphabet ? String(options.alphabet) : "base64";
+                        return name.indexOf("base64url") === 0 ? B64_URL : B64_STD;
+                    }
+
+                    function isUrlAlphabet(options) {
+                        return !!(options && options.alphabet && String(options.alphabet).indexOf("base64url") === 0);
+                    }
+
+                    function wantPadding(options) {
+                        if (options && typeof options.omitPadding === "boolean") {
+                            return !options.omitPadding;
+                        }
+                        /* 缺省时 base64 带填充、base64url 不带（与规范一致） */
+                        return !isUrlAlphabet(options);
+                    }
+
+                    if (!Uint8Array.prototype.toHex) {
+                        Uint8Array.prototype.toHex = function () {
+                            var out = "";
+                            for (var i = 0; i < this.length; i++) {
+                                out += (this[i] < 16 ? "0" : "") + this[i].toString(16);
+                            }
+                            return out;
+                        };
+                    }
+
+                    if (!Uint8Array.fromHex) {
+                        Uint8Array.fromHex = function (hex) {
+                            var s = String(hex).replace(/\s/g, "");
+                            if (s.length % 2 !== 0) {
+                                throw new SyntaxError("Invalid hex string");
+                            }
+                            var bytes = new Uint8Array(s.length / 2);
+                            for (var i = 0; i < bytes.length; i++) {
+                                var byte = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+                                if (isNaN(byte)) {
+                                    throw new SyntaxError("Invalid hex string");
+                                }
+                                bytes[i] = byte;
+                            }
+                            return bytes;
+                        };
+                    }
+
+                    if (!Uint8Array.prototype.toBase64) {
+                        Uint8Array.prototype.toBase64 = function (options) {
+                            var chars = b64Alphabet(options);
+                            var pad = wantPadding(options);
+                            var out = "";
+                            var i;
+                            for (i = 0; i + 2 < this.length; i += 3) {
+                                var t = (this[i] << 16) | (this[i + 1] << 8) | this[i + 2];
+                                out += chars[(t >> 18) & 63] + chars[(t >> 12) & 63] + chars[(t >> 6) & 63] + chars[t & 63];
+                            }
+                            var rest = this.length - i;
+                            if (rest === 1) {
+                                var t1 = this[i] << 16;
+                                out += chars[(t1 >> 18) & 63] + chars[(t1 >> 12) & 63];
+                                if (pad) {
+                                    out += "==";
+                                }
+                            } else if (rest === 2) {
+                                var t2 = (this[i] << 16) | (this[i + 1] << 8);
+                                out += chars[(t2 >> 18) & 63] + chars[(t2 >> 12) & 63] + chars[(t2 >> 6) & 63];
+                                if (pad) {
+                                    out += "=";
+                                }
+                            }
+                            return out;
+                        };
+                    }
+
+                    if (!Uint8Array.fromBase64) {
+                        Uint8Array.fromBase64 = function (input, options) {
+                            var chars = b64Alphabet(options);
+                            var s = String(input).replace(/[\s=]/g, "");
+                            var lookup = {};
+                            for (var c = 0; c < 64; c++) {
+                                lookup[chars[c]] = c;
+                            }
+                            var values = [];
+                            for (var i = 0; i < s.length; i++) {
+                                var v = lookup[s.charAt(i)];
+                                if (v === undefined) {
+                                    throw new SyntaxError("Invalid base64 character");
+                                }
+                                values.push(v);
+                            }
+                            var bytes = new Uint8Array(Math.floor((values.length * 3) / 4));
+                            var bi = 0;
+                            for (var j = 0; j + 3 < values.length; j += 4) {
+                                var t = (values[j] << 18) | (values[j + 1] << 12) | (values[j + 2] << 6) | values[j + 3];
+                                bytes[bi++] = (t >> 16) & 255;
+                                bytes[bi++] = (t >> 8) & 255;
+                                bytes[bi++] = t & 255;
+                            }
+                            var rem = values.length % 4;
+                            if (rem === 2) {
+                                bytes[bi] = (values[values.length - 2] << 2) | (values[values.length - 1] >> 4);
+                            } else if (rem === 3) {
+                                var t3 =
+                                    (values[values.length - 3] << 10) |
+                                    (values[values.length - 2] << 4) |
+                                    (values[values.length - 1] >> 2);
+                                bytes[bi] = (t3 >> 8) & 255;
+                                bytes[bi + 1] = t3 & 255;
+                            }
+                            return bytes;
+                        };
+                    }
+                }
+                /* Iterator helpers（Chrome 122+；Sveltia 仅做特性检测，此处提供完整实现以备调用） */
+                if (typeof globalThis.Iterator !== "function") {
+                    var iteratorProto = {
+                        map: function (fn) {
+                            var self = this;
+                            return createHelperIterator(function () {
+                                var r = self.next();
+                                return r.done ? { done: true, value: undefined } : { done: false, value: fn(r.value) };
+                            });
+                        },
+                        filter: function (fn) {
+                            var self = this;
+                            return createHelperIterator(function () {
+                                for (;;) {
+                                    var r = self.next();
+                                    if (r.done) {
+                                        return { done: true, value: undefined };
+                                    }
+                                    if (fn(r.value)) {
+                                        return r;
+                                    }
+                                }
+                            });
+                        },
+                        take: function (n) {
+                            var self = this;
+                            var count = 0;
+                            return createHelperIterator(function () {
+                                if (count >= n) {
+                                    return { done: true, value: undefined };
+                                }
+                                count++;
+                                return self.next();
+                            });
+                        },
+                        drop: function (n) {
+                            var self = this;
+                            var dropped = 0;
+                            return createHelperIterator(function () {
+                                while (dropped < n) {
+                                    dropped++;
+                                    var r = self.next();
+                                    if (r.done) {
+                                        return r;
+                                    }
+                                }
+                                return self.next();
+                            });
+                        },
+                        forEach: function (fn) {
+                            var self = this;
+                            var r;
+                            do {
+                                r = self.next();
+                                if (!r.done) {
+                                    fn(r.value);
+                                }
+                            } while (!r.done);
+                        },
+                        reduce: function (fn, initial) {
+                            var self = this;
+                            var acc = initial;
+                            var hasInitial = arguments.length > 1;
+                            var r;
+                            do {
+                                r = self.next();
+                                if (!r.done) {
+                                    if (!hasInitial) {
+                                        acc = r.value;
+                                        hasInitial = true;
+                                    } else {
+                                        acc = fn(acc, r.value);
+                                    }
+                                }
+                            } while (!r.done);
+                            if (!hasInitial) {
+                                throw new TypeError("Reduce of empty iterator with no initial value");
+                            }
+                            return acc;
+                        },
+                        toArray: function () {
+                            var self = this;
+                            var out = [];
+                            var r;
+                            do {
+                                r = self.next();
+                                if (!r.done) {
+                                    out.push(r.value);
+                                }
+                            } while (!r.done);
+                            return out;
+                        },
+                        some: function (fn) {
+                            var self = this;
+                            var r;
+                            do {
+                                r = self.next();
+                                if (!r.done && fn(r.value)) {
+                                    return true;
+                                }
+                            } while (!r.done);
+                            return false;
+                        },
+                        every: function (fn) {
+                            var self = this;
+                            var r;
+                            do {
+                                r = self.next();
+                                if (!r.done && !fn(r.value)) {
+                                    return false;
+                                }
+                            } while (!r.done);
+                            return true;
+                        },
+                        flatMap: function (fn) {
+                            var self = this;
+                            var pending = null;
+                            return createHelperIterator(function () {
+                                for (;;) {
+                                    if (!pending) {
+                                        var r = self.next();
+                                        if (r.done) {
+                                            return { done: true, value: undefined };
+                                        }
+                                        pending = fn(r.value)[Symbol.iterator]();
+                                    }
+                                    var pr = pending.next();
+                                    if (!pr.done) {
+                                        return pr;
+                                    }
+                                    pending = null;
+                                }
+                            });
+                        }
+                    };
+
+                    function createHelperIterator(nextFn) {
+                        var it = Object.create(iteratorProto);
+                        it.next = nextFn;
+                        return it;
+                    }
+
+                    var IteratorPolyfill = function (iterable) {
+                        if (!(this instanceof IteratorPolyfill)) {
+                            return IteratorPolyfill.from(iterable);
+                        }
+                        var source = iterable[Symbol.iterator]();
+                        this.next = function () {
+                            return source.next();
+                        };
+                    };
+                    IteratorPolyfill.from = function (value) {
+                        if (value instanceof IteratorPolyfill) {
+                            return value;
+                        }
+                        if (value && typeof value[Symbol.iterator] === "function") {
+                            return createHelperIteratorFromIterable(value[Symbol.iterator]());
+                        }
+                        if (value && typeof value.next === "function") {
+                            return value;
+                        }
+                        throw new TypeError(String(value) + " is not iterable");
+                    };
+
+                    function createHelperIteratorFromIterable(source) {
+                        return createHelperIterator(function () {
+                            return source.next();
+                        });
+                    }
+
+                    IteratorPolyfill.prototype = iteratorProto;
+                    globalThis.Iterator = IteratorPolyfill;
+                }
+                /* Symbol.dispose（Chrome 132+，仅作为属性键使用，未定义时行为仍一致，补上更规范） */
+                if (typeof Symbol === "function" && !Symbol.dispose) {
+                    Symbol.dispose = Symbol.for("Symbol.dispose");
+                }
+            }
+
             function loadCms() {
                 /* 先显示加载状态：若用户看到此提示后仍闪退，说明崩溃发生在主脚本加载/运行阶段。 */
                 renderNotice(
@@ -158,7 +572,8 @@
                 xhr.onload = function () {
                     if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
                         try {
-                            (0, eval)(xhr.responseText);
+                            polyfillBrowserApis();
+                            (0, eval)(patchCmsSource(xhr.responseText));
                         } catch (e) {
                             showCrashNotice(formatError(e));
                         }
