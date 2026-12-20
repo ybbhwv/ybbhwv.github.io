@@ -35,9 +35,15 @@
                 "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js?v=5.13.0",
                 "https://cdn.jsdmirror.com/npm/@sveltia/cms@5.13.0/dist/sveltia-cms.js"
             ];
-            /* 单个 CDN 持续这么久无任何下载进度即视为停滞，切换下一源，
-               避免页面永远停留在「正在加载 CMS…」。 */
+            /* 单个 CDN 持续这么久无任何下载进度即视为停滞，切换下一源；
+               另有总时长上限，防止慢速涓流连接长时间占用。 */
             var IDLE_TIMEOUT = 20000;
+            var TOTAL_TIMEOUT = 120000;
+            /* 当前版本主脚本实际大小（2835909 字节）：CDN 的 Content-Length 是压缩后大小，
+               用它做百分比分母会严重误导，故固定以解压后大小为准。升级 Sveltia 版本时同步修改。 */
+            var EXPECTED_SCRIPT_KB = 2769;
+            /* 看门狗：initCMS 调用后这么久 body 仍只有提示页，则判定 CMS 未挂载，展示诊断信息。 */
+            var INIT_WATCHDOG = 60000;
             var MIN_CHROME_MAJOR = 98;
             var syntaxMissing = [];
             var runtimeMissing = [];
@@ -690,6 +696,7 @@
                 var sourceIndex = 0;
                 var xhr = null;
                 var idleTimer = null;
+                var totalTimer = null;
                 var startTime = 0;
                 var lastRender = 0;
                 var attemptDone = false;
@@ -726,6 +733,23 @@
                     }, IDLE_TIMEOUT);
                 }
 
+                function clearTotalTimer() {
+                    if (totalTimer) {
+                        clearTimeout(totalTimer);
+                        totalTimer = null;
+                    }
+                }
+
+                /* 总时长上限：即使连接持续涓流推进，超时也切换下一源。 */
+                function armTotalTimer() {
+                    clearTotalTimer();
+                    totalTimer = setTimeout(function () {
+                        if (xhr) {
+                            xhr.abort();
+                        }
+                    }, TOTAL_TIMEOUT);
+                }
+
                 /* 进度展示（500ms 节流）：让用户确认下载在推进，而非只看到静态提示。 */
                 function refreshProgress() {
                     var now = new Date().getTime();
@@ -735,14 +759,11 @@
                     lastRender = now;
                     var receivedKb = xhr && xhr.responseText ? Math.round(xhr.responseText.length / 1024) : 0;
                     var secs = Math.round((now - startTime) / 1000);
-                    var pct = "";
-                    var total = xhr && xhr.getResponseHeader ? xhr.getResponseHeader("Content-Length") : null;
-                    if (total && receivedKb > 0) {
-                        pct = "，约 " + Math.min(100, Math.round((receivedKb * 1024) / Number(total) * 100)) + "%";
-                    }
+                    var speed = secs >= 1 && receivedKb > 0 ? "，速度约 " + Math.max(1, Math.round(receivedKb / secs)) + " KB/s" : "";
                     renderLoadingNotice(
                         "正在从 " + sourceLabel(CMS_SCRIPT_URLS[sourceIndex]) +
-                        " 下载，已接收 " + receivedKb + " KB" + pct + "，用时 " + secs + " 秒。" +
+                        " 下载，已接收 " + receivedKb + " KB / 共约 " + EXPECTED_SCRIPT_KB + " KB" + speed +
+                        "，用时 " + secs + " 秒。" +
                         (sourceIndex + 1 < CMS_SCRIPT_URLS.length ? "若停滞将自动切换备用 CDN。" : "")
                     );
                 }
@@ -764,6 +785,110 @@
                         return;
                     }
                     startFetch();
+                }
+
+                /* ---- 下载完成后的初始化阶段 ----
+                   产物尾部的自动初始化条件是 document.currentScript || script[src$="/sveltia-cms.js"] 标签；
+                   XHR+eval 路径下，异步回调中 eval 的 document.currentScript 为 null，DOM 中也无对应
+                   标签（已实测确认），产物不会自动初始化，界面永远停留在加载提示。必须显式调用
+                   window.initCMS()；其内部有幂等保护，已自动初始化时重复调用无副作用。
+                   另捕获 console.error/warn：Via 等无控制台环境下，Svelte 的静默拒绝只能靠它暴露。 */
+                var cmsConsoleLog = [];
+
+                function captureConsole() {
+                    if (!window.console) {
+                        return;
+                    }
+                    var methods = ["error", "warn"];
+                    for (var i = 0; i < methods.length; i++) {
+                        (function (method) {
+                            var original = console[method];
+                            console[method] = function () {
+                                try {
+                                    if (cmsConsoleLog.length < 8) {
+                                        var parts = [];
+                                        for (var j = 0; j < arguments.length; j++) {
+                                            var arg = arguments[j];
+                                            var text = "";
+                                            if (arg && arg.message) {
+                                                text = String(arg.message);
+                                            } else if (typeof arg === "string") {
+                                                text = arg;
+                                            } else {
+                                                try {
+                                                    text = String(arg);
+                                                } catch (e2) {
+                                                    text = "?";
+                                                }
+                                            }
+                                            parts.push(text);
+                                        }
+                                        if (parts.length) {
+                                            cmsConsoleLog.push("[" + method + "] " + parts.join(" ").slice(0, 300));
+                                        }
+                                    }
+                                } catch (e3) {
+                                    /* 捕获失败不影响原调用 */
+                                }
+                                if (original) {
+                                    return original.apply(console, arguments);
+                                }
+                            };
+                        })(methods[i]);
+                    }
+                }
+
+                function initCms(sourceCode) {
+                    /* 阶段提示：让用户区分「卡下载」与「卡初始化」。延迟一拍执行，
+                       使提示先完成绘制，再进入可能被阻塞的主线程解析/执行阶段。 */
+                    renderNotice(
+                        "<div class=\"cms-notice\">" +
+                        "<h1>正在初始化 CMS…</h1>" +
+                        "<p>主脚本下载完成，正在解析并启动，老设备可能需要十几秒，请勿关闭页面。</p>" +
+                        "</div>"
+                    );
+                    captureConsole();
+                    setTimeout(function () {
+                        try {
+                            polyfillBrowserApis();
+                            (0, eval)(patchCmsSource(sourceCode));
+                        } catch (e) {
+                            showCrashNotice(formatError(e));
+                            return;
+                        }
+                        try {
+                            if (typeof window.initCMS === "function") {
+                                window.initCMS();
+                            }
+                        } catch (e) {
+                            showCrashNotice(formatError(e));
+                            return;
+                        }
+                        /* 看门狗：Svelte 向 body 追加挂载，app-shell 为全屏绝对定位会盖住旧提示。
+                           到期后 body 仍只有提示页则说明 CMS 未挂载，展示含控制台输出的诊断信息；
+                           若期间已切换为崩溃/加载失败提示页则不覆盖。 */
+                        setTimeout(function () {
+                            var body = document.body;
+                            var html = body ? body.innerHTML : "";
+                            if (!body || body.children.length > 1 || html.indexOf("cms-notice") === -1 ||
+                                html.indexOf("CMS 运行异常") !== -1 || html.indexOf("CMS 脚本加载失败") !== -1) {
+                                return;
+                            }
+                            var detail = "CMS 主脚本已执行，但界面未在一分钟内启动。";
+                            if (cmsConsoleLog.length > 0) {
+                                detail += "<br><br>初始化阶段控制台输出：<br>" + cmsConsoleLog.join("<br>");
+                            }
+                            renderNotice(
+                                "<div class=\"cms-notice\">" +
+                                "<h1>CMS 未启动</h1>" +
+                                "<p>" + detail + "</p>" +
+                                "<p>可能与浏览器内核版本过旧或内存不足有关。可尝试改用 Chrome、Edge、Safari 打开，或在电脑浏览器中管理内容。</p>" +
+                                "<p><button type=\"button\" onclick=\"location.reload()\">重试</button><a href=\"../\">返回网站主页</a></p>" +
+                                "<div class=\"cms-notice-ua\">设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
+                                "</div>"
+                            );
+                        }, INIT_WATCHDOG);
+                    }, 50);
                 }
 
                 /* 主路径：XHR 取回脚本源码后 eval 执行。eval 代码被视为同源，
@@ -794,13 +919,9 @@
                         }
                         attemptDone = true;
                         clearIdleTimer();
+                        clearTotalTimer();
                         if (myXhr.status >= 200 && myXhr.status < 300 && myXhr.responseText) {
-                            try {
-                                polyfillBrowserApis();
-                                (0, eval)(patchCmsSource(myXhr.responseText));
-                            } catch (e) {
-                                showCrashNotice(formatError(e));
-                            }
+                            initCms(myXhr.responseText);
                         } else {
                             tryNextSource();
                         }
@@ -812,11 +933,13 @@
                         }
                         attemptDone = true;
                         clearIdleTimer();
+                        clearTotalTimer();
                         tryNextSource();
                     }
                     xhr.onerror = handleFailure;
                     xhr.onabort = handleFailure;
                     armIdleTimer();
+                    armTotalTimer();
                     xhr.send();
                 }
 
