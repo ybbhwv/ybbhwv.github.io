@@ -17,7 +17,7 @@
 
 ## CMS 配置
 - `admin/index.html` 中的 Sveltia CMS 脚本已固定版本（当前为 `@sveltia/cms@5.13.0`），升级时显式修改版本号，避免 unpkg 跟随最新版漂移
-- Sveltia CMS 5.x 要求 iOS 15.4+ / Chrome 98+ 及以上的浏览器内核；`admin/index.html` 内置 ES5 兼容性检测：内核过旧时显示提示页（附 User-Agent 便于排查）且不再加载主脚本；仅部分运行时 API 缺失时仍尝试加载
+- Sveltia CMS 5.x 要求 iOS 15.4+ / Chrome 98+ 及以上的浏览器内核；`admin/index.html` 内置 ES5 兼容性检测：语法或运行时 API 任一缺失、或 UA 内核版本低于 98 时显示提示页（附 User-Agent 便于排查）且不再加载主脚本；主脚本加载失败或初始化报错时也会显示提示页而非静默崩溃
 - 早期文档中的 `local_backend: true` 与 `npx decap-server` 是 Decap CMS 时代的用法：Sveltia 5.x 会忽略 `local_backend`（仅在控制台告警），当前 `config.yml` 未设置该选项，本地与线上均直连 GitHub 后端，保存即提交到 `main` 分支
 - `admin/config.yml` 中的 `backend.repo` 会被前端用作 GitHub API 回退读取目录的仓库信息，因此线上仓库应保持公开可读
 

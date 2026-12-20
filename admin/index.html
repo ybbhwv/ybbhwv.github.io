@@ -27,6 +27,7 @@
            本段脚本自身仅使用 ES5 语法，确保在老内核上也能执行。 */
         (function () {
             var CMS_SCRIPT_URL = "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js";
+            var MIN_CHROME_MAJOR = 98;
             var syntaxMissing = [];
             var runtimeMissing = [];
 
@@ -55,13 +56,48 @@
             checkRuntime("Object.hasOwn（Chrome 93+）", typeof Object.hasOwn === "function");
             checkRuntime("String.prototype.replaceAll（Chrome 85+）", typeof "".replaceAll === "function");
 
+            /* 从 User-Agent 解析 Chrome/WebView 主版本号（Via 等浏览器 UA 中通常仍含 Chrome/<major>）。 */
+            function getChromeMajor() {
+                var match = navigator.userAgent.match(/(?:Chrome|CrMo|CriOS)\/([0-9]+)/);
+                return match ? parseInt(match[1], 10) : 0;
+            }
+
+            function renderNotice(html) {
+                document.body.innerHTML = html;
+            }
+
+            function showLoadFailNotice() {
+                renderNotice(
+                    "<div class=\"cms-notice\">" +
+                    "<h1>CMS 脚本加载失败</h1>" +
+                    "<p>无法从 unpkg.com 下载 Sveltia CMS 主脚本，可能是网络或浏览器拦截（Via 的省流/广告拦截模式也可能拦截）。" +
+                    "可以尝试：关闭 Via 的广告拦截后重试，或改用 Chrome、Edge、Safari 打开。</p>" +
+                    "<p><a href=\"../\">返回网站主页</a></p>" +
+                    "<div class=\"cms-notice-ua\">设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
+                    "</div>"
+                );
+            }
+
             function loadCms() {
+                /* 捕获 CMS 初始化阶段的未捕获异常，避免 Via 等无控制台环境下静默闪退。 */
+                window.addEventListener("error", function (event) {
+                    if (event && event.message) {
+                        renderNotice(
+                            "<div class=\"cms-notice\">" +
+                            "<h1>CMS 运行异常</h1>" +
+                            "<p>页面在加载 Sveltia CMS 时发生脚本错误，可能与浏览器内核版本过旧有关。</p>" +
+                            "<div class=\"cms-notice-ua\">错误信息：" + event.message + "<br>设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
+                            "</div>"
+                        );
+                    }
+                });
                 var script = document.createElement("script");
                 script.src = CMS_SCRIPT_URL;
+                script.onerror = showLoadFailNotice;
                 document.body.appendChild(script);
             }
 
-            function showNotice() {
+            function showNotice(extra) {
                 var items = "";
                 var i;
                 for (i = 0; i < syntaxMissing.length; i++) {
@@ -70,7 +106,10 @@
                 for (i = 0; i < runtimeMissing.length; i++) {
                     items += "<li>" + runtimeMissing[i] + "</li>";
                 }
-                document.body.innerHTML =
+                if (extra) {
+                    items += "<li>" + extra + "</li>";
+                }
+                renderNotice(
                     "<div class=\"cms-notice\">" +
                     "<h1>当前浏览器版本过低</h1>" +
                     "<p>Sveltia CMS 5.x 需要 Chrome / Android WebView 98+ 或 iOS 15.4+ 的浏览器内核。当前环境缺少：</p>" +
@@ -83,16 +122,22 @@
                     "</ul>" +
                     "<p><a href=\"../\">返回网站主页</a></p>" +
                     "<div class=\"cms-notice-ua\">设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
-                    "</div>";
+                    "</div>"
+                );
             }
 
-            if (syntaxMissing.length > 0) {
+            /* 语法或运行时能力任一缺失即拦截：CMS 主脚本在初始化阶段就会调用
+               structuredClone / findLast 等 API，老内核上放行只会导致静默崩溃（闪退）。 */
+            if (syntaxMissing.length > 0 || runtimeMissing.length > 0) {
                 showNotice();
                 return;
             }
 
-            if (runtimeMissing.length > 0 && window.console && console.info) {
-                console.info("[Sveltia CMS] 部分运行时 API 缺失，仍尝试加载 CMS：" + runtimeMissing.join("、"));
+            /* UA 内核版本硬门槛：覆盖语法探测无法识别的定制内核（X5、厂商 WebView 等）。 */
+            var chromeMajor = getChromeMajor();
+            if (chromeMajor > 0 && chromeMajor < MIN_CHROME_MAJOR) {
+                showNotice("UA 显示内核为 Chrome " + chromeMajor + "，低于 Sveltia CMS 5.x 要求的 " + MIN_CHROME_MAJOR + "+");
+                return;
             }
 
             loadCms();
