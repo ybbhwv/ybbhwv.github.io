@@ -146,6 +146,15 @@
                         code = code.replace(patches[i][0], patches[i][1]);
                     }
                 }
+                /* 第二遍："new RegExp(变量, `flag`)" 形式。已改写为 u 标志的正则对象仍会被
+                   派生出全局变体（如 new RegExp(nE, `gv`)），flag 参数含 v 时老内核同样报错，
+                   与第一个参数无关。变量名随版本变化，故用正则匹配而非字面量替换。 */
+                code = code.replace(/new RegExp\(([A-Za-z_$][\w$]*),`([a-z]+)`\)/g, function (match, varName, flags) {
+                    if (flags.indexOf("v") !== -1) {
+                        return "new RegExp(" + varName + ",`" + flags.replace(/v/g, "u") + "`)";
+                    }
+                    return match;
+                });
                 return code;
             }
 
@@ -516,6 +525,121 @@
 
                     IteratorPolyfill.prototype = iteratorProto;
                     globalThis.Iterator = IteratorPolyfill;
+                }
+                /* Map.groupBy（Chrome 122+，随 Iterator helpers 提案引入；条目分组、媒体排序等核心路径依赖） */
+                if (typeof Map === "function" && !Map.groupBy) {
+                    Map.groupBy = function (iterable, keyFn) {
+                        var result = new Map();
+                        var it = iterable[Symbol.iterator]();
+                        var r;
+                        while (!(r = it.next()).done) {
+                            var key = keyFn(r.value);
+                            var bucket = result.get(key);
+                            if (bucket === undefined) {
+                                bucket = [];
+                                result.set(key, bucket);
+                            }
+                            bucket.push(r.value);
+                        }
+                        return result;
+                    };
+                }
+                /* Set 集合运算方法（Chrome 122+，条目引用校验依赖） */
+                if (typeof Set === "function") {
+                    function toSet(input) {
+                        return input instanceof Set ? input : new Set(input);
+                    }
+                    if (!Set.prototype.intersection) {
+                        Set.prototype.intersection = function (other) {
+                            var self = this;
+                            var result = new Set();
+                            toSet(other).forEach(function (value) {
+                                if (self.has(value)) {
+                                    result.add(value);
+                                }
+                            });
+                            return result;
+                        };
+                    }
+                    if (!Set.prototype.union) {
+                        Set.prototype.union = function (other) {
+                            var result = new Set(this);
+                            toSet(other).forEach(function (value) {
+                                result.add(value);
+                            });
+                            return result;
+                        };
+                    }
+                    if (!Set.prototype.difference) {
+                        Set.prototype.difference = function (other) {
+                            var result = new Set(this);
+                            toSet(other).forEach(function (value) {
+                                result.delete(value);
+                            });
+                            return result;
+                        };
+                    }
+                    if (!Set.prototype.symmetricDifference) {
+                        Set.prototype.symmetricDifference = function (other) {
+                            var self = this;
+                            var result = new Set(self);
+                            toSet(other).forEach(function (value) {
+                                if (result.has(value)) {
+                                    result.delete(value);
+                                } else {
+                                    result.add(value);
+                                }
+                            });
+                            return result;
+                        };
+                    }
+                    if (!Set.prototype.isSubsetOf) {
+                        Set.prototype.isSubsetOf = function (other) {
+                            var otherSet = toSet(other);
+                            var isSubset = true;
+                            this.forEach(function (value) {
+                                if (!otherSet.has(value)) {
+                                    isSubset = false;
+                                }
+                            });
+                            return isSubset;
+                        };
+                    }
+                    if (!Set.prototype.isSupersetOf) {
+                        Set.prototype.isSupersetOf = function (other) {
+                            var self = this;
+                            var isSuperset = true;
+                            toSet(other).forEach(function (value) {
+                                if (!self.has(value)) {
+                                    isSuperset = false;
+                                }
+                            });
+                            return isSuperset;
+                        };
+                    }
+                    if (!Set.prototype.isDisjointFrom) {
+                        Set.prototype.isDisjointFrom = function (other) {
+                            var otherSet = toSet(other);
+                            var isDisjoint = true;
+                            this.forEach(function (value) {
+                                if (otherSet.has(value)) {
+                                    isDisjoint = false;
+                                }
+                            });
+                            return isDisjoint;
+                        };
+                    }
+                }
+                /* URL.canParse（Chrome 124+，媒体与资源 URL 校验依赖） */
+                if (typeof URL === "function" && !URL.canParse) {
+                    URL.canParse = function (url, base) {
+                        try {
+                            new URL(url, base);
+                            return true;
+                        } catch (e) {
+                            return false;
+                        }
+                    };
                 }
                 /* Symbol.dispose（Chrome 132+，仅作为属性键使用，未定义时行为仍一致，补上更规范） */
                 if (typeof Symbol === "function" && !Symbol.dispose) {
