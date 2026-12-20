@@ -26,7 +26,7 @@
            语法能力不足时直接显示提示页，不再加载约 2.8MB 的主脚本，避免白屏或闪退。
            本段脚本自身仅使用 ES5 语法，确保在老内核上也能执行。 */
         (function () {
-            var CMS_SCRIPT_URL = "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js";
+            var CMS_SCRIPT_URL = "https://unpkg.com/@sveltia/cms@5.13.0/dist/sveltia-cms.js?v=5.13.0";
             var MIN_CHROME_MAJOR = 98;
             var syntaxMissing = [];
             var runtimeMissing = [];
@@ -78,18 +78,35 @@
                 );
             }
 
+            function showCrashNotice(detail) {
+                renderNotice(
+                    "<div class=\"cms-notice\">" +
+                    "<h1>CMS 运行异常</h1>" +
+                    "<p>页面在加载 Sveltia CMS 时发生错误，可能与浏览器内核版本过旧或内存不足有关。</p>" +
+                    "<div class=\"cms-notice-ua\">" + detail + "<br>设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
+                    "</div>"
+                );
+            }
+
             function loadCms() {
-                /* 捕获 CMS 初始化阶段的未捕获异常，避免 Via 等无控制台环境下静默闪退。 */
+                /* 先显示加载状态：若用户看到此提示后仍闪退，说明崩溃发生在主脚本加载/运行阶段。 */
+                renderNotice(
+                    "<div class=\"cms-notice\">" +
+                    "<h1>正在加载 CMS…</h1>" +
+                    "<p>主脚本约 2.8MB，加载需要几秒。若长时间停留在此页或随后闪退，请截图反馈。</p>" +
+                    "</div>"
+                );
+                /* 捕获 CMS 初始化阶段的未捕获异常与未处理的 Promise 拒绝，
+                   避免 Via 等无控制台环境下静默闪退。 */
                 window.addEventListener("error", function (event) {
                     if (event && event.message) {
-                        renderNotice(
-                            "<div class=\"cms-notice\">" +
-                            "<h1>CMS 运行异常</h1>" +
-                            "<p>页面在加载 Sveltia CMS 时发生脚本错误，可能与浏览器内核版本过旧有关。</p>" +
-                            "<div class=\"cms-notice-ua\">错误信息：" + event.message + "<br>设备信息（User-Agent）：" + navigator.userAgent + "</div>" +
-                            "</div>"
-                        );
+                        showCrashNotice("错误信息：" + event.message);
                     }
+                });
+                window.addEventListener("unhandledrejection", function (event) {
+                    var reason = event && event.reason;
+                    var text = reason && reason.message ? reason.message : String(reason || "未知原因");
+                    showCrashNotice("异步错误：" + text);
                 });
                 var script = document.createElement("script");
                 script.src = CMS_SCRIPT_URL;
