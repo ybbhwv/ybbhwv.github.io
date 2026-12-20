@@ -1,0 +1,42 @@
+name: Compress Uploaded Images
+
+on:
+    push:
+        paths:
+            - "content/images/**"
+
+permissions:
+    contents: write
+
+jobs:
+    compress:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Compress images over 400KB
+              run: |
+                  changed=false
+                  for f in content/images/*.jpg content/images/*.jpeg content/images/*.png; do
+                      [ -f "$f" ] || continue
+                      size=$(stat -c%s "$f")
+                      if [ "$size" -gt 409600 ]; then
+                          before=$size
+                          convert "$f" -auto-orient -resize '1600x1600>' -quality 82 -strip "$f.tmp"
+                          mv "$f.tmp" "$f"
+                          after=$(stat -c%s "$f")
+                          if [ "$after" -lt "$before" ]; then
+                              echo "Compressed $f: $before -> $after"
+                              changed=true
+                          else
+                              echo "$f already optimal"
+                          fi
+                      fi
+                  done
+                  if [ "$changed" = "true" ]; then
+                      git config user.name "github-actions[bot]"
+                      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                      git add content/images
+                      git commit -m "压缩上传图片 [skip ci]"
+                      git push
+                  fi

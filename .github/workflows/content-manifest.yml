@@ -1,0 +1,50 @@
+name: Update Content Manifest
+
+on:
+    push:
+        paths:
+            - "content/memories/**"
+            - "content/timeline_events/**"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+jobs:
+    manifest:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Generate collections.json
+              run: |
+                  python3 - <<'PY'
+                  import json, os
+
+                  def list_entries(directory):
+                      path = os.path.join("content", directory)
+                      if not os.path.isdir(path):
+                          return []
+                      return sorted(name for name in os.listdir(path) if name.endswith(".md"))
+
+                  data = {
+                      "memories": list_entries("memories"),
+                      "timeline_events": list_entries("timeline_events"),
+                  }
+                  with open("content/collections.json", "w", encoding="utf-8") as fp:
+                      json.dump(data, fp, ensure_ascii=False, indent=2)
+                      fp.write("\n")
+                  print(json.dumps(data, ensure_ascii=False))
+                  PY
+
+            - name: Commit and push
+              run: |
+                  git add content/collections.json
+                  if git diff --cached --quiet; then
+                      echo "Manifest unchanged, skipping commit."
+                      exit 0
+                  fi
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git commit -m "更新内容清单 collections.json [skip ci]"
+                  git push
